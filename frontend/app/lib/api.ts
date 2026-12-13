@@ -242,8 +242,17 @@ export function updateCustomer(businessId: string, customerId: string, input: { 
   return request<CustomerSummary>(`/customers/${encodeURIComponent(customerId)}`, { method: "PATCH", headers: { ...businessHeaders(businessId), "Content-Type": "application/json" }, body: JSON.stringify(input) });
 }
 
-export function askBusinessAssistant(businessId: string, question: string) {
-  return request<{ answer: string; evidence: { order_id: string; customer: string | null; currency: string; total_minor: number | null }[] }>("/assistant/messages", {
-    method: "POST", headers: { ...businessHeaders(businessId), "Content-Type": "application/json" }, body: JSON.stringify({ question }),
+export type AssistantReply = {
+  answer: string;
+  evidence: { order_id: string; customer: string | null; currency: string; total_minor: number | null; paid_minor?: number | null; balance_due_minor?: number | null }[];
+  agent: "order_lookup" | "business_insights";
+  agent_label: string;
+  routing_reason: string;
+  thread_id: string;
+};
+
+export function askBusinessAssistant(businessId: string, question: string, threadId: string) {
+  return request<AssistantReply>("/assistant/messages", {
+    method: "POST", headers: { ...businessHeaders(businessId), "Content-Type": "application/json" }, body: JSON.stringify({ question, thread_id: threadId }),
   });
 }

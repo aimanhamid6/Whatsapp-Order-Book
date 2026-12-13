@@ -1,58 +1,59 @@
-import re
+import logging
+from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 
+from backend.assistant_graph import ask_with_graph
 from backend.auth import get_current_user, require_business_access
 from backend.database import get_db
-from backend.models import Order, OrderPayment, User
-from backend.routes.orders import serialize_order
+from backend.models import User
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/assistant", tags=["business assistant"])
 
 
 class AssistantQuestion(BaseModel):
     question: str = Field(min_length=1, max_length=1000)
+    thread_id: str = Field(default_factory=lambda: str(uuid4()), min_length=8, max_length=64)
 
 
-@router.post("/messages")
+class AssistantEvidence(BaseModel):
+    order_id: str
+    customer: str | None = None
+    currency: str
+    total_minor: int | None = None
+    paid_minor: int | None = None
+    balance_due_minor: int | None = None
+
+
+class AssistantResponse(BaseModel):
+    answer: str
+    evidence: list[AssistantEvidence]
+    agent: str
+    agent_label: str
+    routing_reason: str
+    thread_id: str
+
+
+@router.post("/messages", response_model=AssistantResponse)
 def ask_business_assistant(
     payload: AssistantQuestion,
     business_id: str = Header(alias="X-Business-Id"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
-) -> dict:
+) -> AssistantResponse:
     require_business_access(db, user, business_id)
-    rows = db.scalars(
-        select(Order).where(Order.business_id == business_id)
-        .options(selectinload(Order.items), selectinload(Order.payments).selectinload(OrderPayment.reversals))
-        .order_by(Order.created_at.desc()).limit(200)
-    ).all()
-    question = payload.question.casefold()
-    orders = [serialize_order(row) for row in rows]
-    active = [order for order in orders if order["status"] != "cancelled"]
-    currencies = sorted({order["currency"] for order in active})
-
-    if re.search(r"\b(due|unpaid|balance|baqi|baki|kitna dena)\b", question):
-        matched = [order for order in active if order["balance_due_minor"] and order["stated_total_minor"] is not None]
-        amounts = {currency: sum(o["balance_due_minor"] or 0 for o in matched if o["currency"] == currency) for currency in currencies}
-        label = "Outstanding balance"
-    elif re.search(r"\b(payment|paid|received|wasool|mila|jama)\b", question):
-        matched = active
-        amounts = {currency: sum(o["paid_minor"] for o in matched if o["currency"] == currency) for currency in currencies}
-        label = "Net payments received"
-    elif re.search(r"\b(sale|sales|revenue|total|orders|order|karobar)\b", question):
-        matched = [order for order in active if order["stated_total_minor"] is not None]
-        amounts = {currency: sum(o["net_sales_minor"] or 0 for o in matched if o["currency"] == currency) for currency in currencies}
-        label = "Net sales"
-    else:
-        return {"answer": "I can answer questions about confirmed order totals, net sales, payments received, and outstanding balances. Try asking about one of those.", "evidence": []}
-
-    if not matched:
-        return {"answer": "I could not find confirmed records for that in this business yet.", "evidence": []}
-    format_amount = lambda minor, currency: f"{currency} {minor / 100:,.2f}"
-    summary = ", ".join(format_amount(value, currency) for currency, value in amounts.items())
-    evidence = [{"order_id": order["id"], "customer": order["customer_name"], "currency": order["currency"], "total_minor": order["stated_total_minor"]} for order in matched[:5]]
-    return {"answer": f"{label} across {len(matched)} matching confirmed order(s): {summary}.", "evidence": evidence}
+    try:
+        result = ask_with_graph(
+            db=db,
+            business_id=business_id,
+            user_id=user.id,
+            question=payload.question.strip(),
+            thread_id=payload.thread_id,
+        )
+        return AssistantResponse.model_validate(result)
+    except Exception as exc:
+        logger.exception("Business assistant graph failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="The business assistant could not complete that request. Please try again.") from None

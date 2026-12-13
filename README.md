@@ -43,6 +43,36 @@ For the local demo, SQLite needs no separate database server. `.env.example` use
 
 The current local project includes account registration/login, business-scoped access, chat import and order extraction, editable human review, confirmed orders, customer records, manual payments and refunds, dashboard totals, and a business assistant that answers supported questions from confirmed database records. Uploaded files and message evidence are removed after six months by the backend cleanup task, and users can delete an import earlier. Run frontend checks with `npm run lint` and `npm run build` from `frontend`; run the backend with the commands above.
 
+## AI Supervisor and agents
+
+The Business Assistant uses a LangGraph Supervisor to route each question to one of two specialized agents. The Order Lookup Agent searches confirmed records with a tenant-scoped database tool. The Business Insights Agent reads sales, received payments, or outstanding balances through a separate read-only tool. Both return record evidence with their answer; they cannot write or approve financial records.
+
+```mermaid
+flowchart LR
+    U[Business user] --> UI[Next.js chat UI]
+    UI -->|question + thread_id| API[FastAPI /assistant/messages]
+    API --> SUP[LangGraph Supervisor]
+    SUP -->|orders, customer, item| OL[Order Lookup Agent]
+    SUP -->|sales, payments, balance| BI[Business Insights Agent]
+    OL --> OT[search_confirmed_orders tool]
+    BI --> MT[get_business_metrics tool]
+    OT --> DB[(PostgreSQL / SQLite)]
+    MT --> DB
+    OL --> API
+    BI --> API
+    API -->|answer, evidence, agent route| UI
+    SUP -. conversation state .-> CP[LangGraph MemorySaver checkpointer]
+```
+
+The graph uses a checkpointer and a browser-persisted thread ID scoped to the signed-in user and business. Checkpoint data is in memory and resets when the backend process restarts. If `OPENROUTER_API_KEY` or `GROQ_API_KEY` is configured, the supervisor and agents use that provider; safe intent routing and database tools remain available when a model provider is unavailable.
+
+Sample prompts:
+
+- “Show recent orders for Ayesha.”
+- “How much is still due?”
+- “What are net sales and payments received?”
+- “Find the order containing blue fabric.”
+
 Railway deployment steps and environment settings are in [docs/railway-deployment.md](docs/railway-deployment.md). The Railway deployment files use PostgreSQL and a private persistent backend volume. Do not commit local `.env` files, database files, or WhatsApp exports.
 
 Remaining documented product work includes AI-extracted payment suggestions with explicit review, durable background processing with live SSE progress, audit history, and broader pagination/status management. The assistant currently supports a small set of verified order/payment summaries. Provider model and free-tier availability can change.

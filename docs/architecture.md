@@ -1,48 +1,48 @@
 # System Architecture Overview
-## WhatsApp Order Book
 
-**Version:** 1.0  
-**Status:** Implementation baseline
+WhatsApp Order Book is a full-stack application for turning WhatsApp TXT exports into reviewable orders and tracking confirmed business records.
 
-This file is the short architecture index for the project. Detailed system architecture is in [High-Level Design](high_level_design.md); implementation modules, APIs, workflows and data rules are in [Low-Level Design](low_level_design.md). Product behavior is defined in [Product Requirements](product_requirements.md), technical constraints in [Technical Requirements](technical_requirements.md), and relational entities in [Backend Schema](backend_schema.md).
-
-## System at a glance
+## Assignment AI workflow
 
 ```mermaid
 flowchart LR
-    USER[Business User] --> WEB[Next.js]
-    WEB --> API[FastAPI]
-    WEB -->|SSE| API
-    API --> DB[(Railway PostgreSQL)]
-    API --> STORE[Private File Storage]
-    API --> WORKER[Railway Worker]
-    WORKER --> DB
-    WORKER --> GRAPH[LangGraph]
-    GRAPH --> OR[OpenRouter Primary]
-    GRAPH -. eligible provider failure .-> GROQ[Groq Fallback]
-    GRAPH --> LF[Langfuse]
+    USER[Business User] --> WEB[Next.js Frontend]
+    WEB -->|REST + thread_id| API[FastAPI Backend]
+    API --> AUTH[Authentication + business access]
+    AUTH --> SUP[LangGraph Supervisor]
+    SUP -->|Order or customer lookup| ORDER[Order Lookup Agent]
+    SUP -->|Sales, payments, balances| INSIGHTS[Business Insights Agent]
+    ORDER --> SEARCH[search_confirmed_orders tool]
+    INSIGHTS --> METRICS[get_business_metrics tool]
+    SEARCH --> DB[(PostgreSQL / SQLite)]
+    METRICS --> DB
+    SUP -. state + conversation .-> CHECKPOINT[MemorySaver checkpointer]
+    ORDER --> API
+    INSIGHTS --> API
+    API -->|answer + evidence + selected agent| WEB
 ```
 
-## Agreed runtime decisions
+## Components
 
-- Frontend: Next.js App Router and TypeScript.
-- Backend: FastAPI, Python, Pydantic, SQLAlchemy and Alembic.
-- Database: PostgreSQL.
-- AI orchestration: LangGraph; OpenRouter primary, Groq fallback; Langfuse tracing.
-- Hosting: Railway for frontend, API, worker and PostgreSQL.
-- Background work: separate Railway worker claims durable jobs from PostgreSQL. Redis is not required for MVP.
-- Processing progress: Server-Sent Events (SSE), with REST status as the durable fallback.
-- Uploads: private TXT storage, 10 MB initial limit, six-month retention; user may request earlier deletion.
+- **Frontend:** Next.js assistant chat, business dashboards, import review, customers, orders, and payments.
+- **API:** FastAPI with Pydantic request and response models, authentication, and business membership checks.
+- **Supervisor:** LangGraph routes sales, payment, and balance questions to Business Insights; it routes order, customer, or item searches to Order Lookup. It uses a configured OpenRouter or Groq chat model when available and a keyword route as a resilient fallback.
+- **Business Insights Agent:** Uses a read-only, business-scoped tool to retrieve confirmed sales, net payments, or outstanding balances.
+- **Order Lookup Agent:** Uses a read-only, business-scoped tool to search confirmed orders by customer, item, phone, or order ID.
+- **Memory:** LangGraph `MemorySaver` checkpoints conversation state by a thread ID scoped to the signed-in user and selected business. It is process-local and resets on backend restart.
+- **Data:** SQLAlchemy reads from PostgreSQL in deployment and SQLite in local development. The model does not issue SQL or change financial records.
+- **Model providers:** OpenRouter is preferred when configured; Groq is used when OpenRouter is not configured. If neither is available, safe keyword routing and deterministic tool answers remain available.
 
-## Core data and access rules
+## Trust and error handling
 
-- Users may belong to multiple businesses and select an active business context.
-- Every business-owned read and write is scoped to that selected membership.
-- AI output remains a candidate until user review and approval.
-- Confirmed financial records are append-only. Refunds and corrections use linked reversals; order balances derive from payment allocations and reversals.
-- Cancelled orders do not count toward sales. Reports show gross sales, refunds, net sales and net received payments separately.
-- The assistant uses allow-listed, business-scoped database query functions; it never executes model-generated SQL.
+- Every request checks user access to the selected business before the graph runs.
+- Agent tools only read confirmed records and always filter by the authorized business ID.
+- Agents return evidence records with their answer; extracted data still requires user review before it becomes a confirmed order.
+- Provider failures fall back to deterministic routing and tool-based answers. Unexpected graph failures return a generic API error without exposing database or provider details.
 
-## Deployment boundaries
+## Sample prompts
 
-The browser communicates only with FastAPI. Provider keys, database credentials and Langfuse credentials remain server-side in Railway environment secrets. Docker, Docker Compose and Render are not part of the selected deployment setup.
+- “Show recent orders for Ayesha.”
+- “How much is still due?”
+- “What are net sales and payments received?”
+- “Find the order containing blue fabric.”
